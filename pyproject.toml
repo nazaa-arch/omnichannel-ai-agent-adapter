@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omnichannel-ai-agent-adapter"
+version = "0.1.0"
+description = "Channel-agnostic AI agent adapter unifying Web, Telegram, and RCS messaging beyond single-platform API lock-in."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Muhammad Naza Firmansyah" }]
+dependencies = []
+
+[project.scripts]
+omnichannel-adapter = "omnichannel_adapter.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["omnichannel_adapter*"]
