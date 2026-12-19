@@ -1,5 +1,7 @@
 # Omnichannel AI Agent Channel Adapter (Web / Telegram / RCS)
 
+[![CI](https://github.com/nazaa-arch/omnichannel-ai-agent-adapter/actions/workflows/ci.yml/badge.svg)](https://github.com/nazaa-arch/omnichannel-ai-agent-adapter/actions/workflows/ci.yml) ![Update](https://img.shields.io/badge/label-update%20%7C%202026--12--19-2ea44f) ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+
 A channel-agnostic AI agent adapter unifying **Web**, **Telegram**, and **RCS Business Messaging** behind a single canonical message schema, webhook router, and cross-channel failover layer—eliminating single-platform API lock-in (such as Meta's WhatsApp Business API restrictions on third-party AI agents effective December 14, 2026).
 
 ## Why This Exists
