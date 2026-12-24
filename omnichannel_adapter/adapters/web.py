@@ -1,4 +1,4 @@
-"""Web chat widget / REST webhook channel adapter."""
+"""WebSocket / HTTP Web chat widget channel adapter."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from .base import ChannelAdapter, normalize_headers, verify_hmac_sha256
 
 
 class WebAdapter(ChannelAdapter):
-    """Adapter for first-party Web chat widgets and custom web frontends."""
+    """Adapter for first-party WebSocket/HTTP web chat widgets and custom web frontends."""
 
     channel = ChannelType.WEB
 
@@ -32,6 +32,8 @@ class WebAdapter(ChannelAdapter):
             supports_markdown=True,
             supports_attachments=True,
             supports_url_buttons=True,
+            supports_threads=True,
+            auth_scheme="x-web-signature",
         )
 
     def verify_signature(self, headers: Mapping[str, str] | None, raw_body: bytes) -> bool:
@@ -67,11 +69,17 @@ class WebAdapter(ChannelAdapter):
                             file_id=str(item.get("file_id") or ""),
                             mime_type=str(item.get("mime_type") or ""),
                             filename=str(item.get("filename") or ""),
+                            size_bytes=item.get("size_bytes"),
+                            caption=str(item.get("caption") or ""),
                         )
                     )
 
         if not text and not attachments:
             raise PayloadParseError("Web payload must include 'text', 'postback_payload', or 'attachments'.")
+
+        session_id = str(payload.get("session_id") or conversation_id)
+        thread_id = str(payload["thread_id"]) if payload.get("thread_id") else None
+        correlation_id = str(payload.get("correlation_id") or f"web_{conversation_id}")
 
         return InboundMessage(
             message_id=str(payload.get("message_id") or f"web_{conversation_id}"),
@@ -82,6 +90,9 @@ class WebAdapter(ChannelAdapter):
             timestamp=str(payload.get("timestamp") or utc_now_iso()),
             attachments=attachments,
             postback_payload=str(postback) if postback is not None else None,
+            thread_id=thread_id,
+            session_id=session_id,
+            correlation_id=correlation_id,
             metadata=dict(payload.get("metadata") or {}),
             raw_payload=dict(payload),
         )
@@ -92,6 +103,7 @@ class WebAdapter(ChannelAdapter):
             "conversation_id": message.conversation_id,
             "text": message.text,
             "format": "markdown",
+            "priority": message.priority,
             "quick_replies": [
                 {
                     "label": qr.label,
@@ -105,6 +117,10 @@ class WebAdapter(ChannelAdapter):
         }
         if message.reply_to_message_id:
             payload["reply_to_message_id"] = message.reply_to_message_id
+        if message.thread_id:
+            payload["thread_id"] = message.thread_id
+        if message.correlation_id:
+            payload["correlation_id"] = message.correlation_id
         if message.metadata:
             payload["metadata"] = dict(message.metadata)
         return payload

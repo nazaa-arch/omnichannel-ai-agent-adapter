@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import threading
+from dataclasses import dataclass, field
 from typing import Any
 
 from .models import ChannelType, InboundMessage, OutboundMessage, utc_now_iso

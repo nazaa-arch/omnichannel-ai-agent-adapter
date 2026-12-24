@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+import asyncio
 import hashlib
 import hmac
 import json
-from typing import Any, Mapping
 import urllib.error
 import urllib.request
+from abc import ABC, abstractmethod
+from typing import Any, Mapping
 
 from ..exceptions import DeliveryError
 from ..models import ChannelCapabilities, ChannelType, DeliveryResult, InboundMessage, OutboundMessage
@@ -94,6 +95,10 @@ class ChannelAdapter(ABC):
                     quick_replies=message.quick_replies[: caps.max_quick_replies] if is_last else [],
                     attachments=message.attachments if is_last else [],
                     reply_to_message_id=message.reply_to_message_id if idx == 0 else None,
+                    thread_id=message.thread_id,
+                    correlation_id=message.correlation_id,
+                    idempotency_key=message.idempotency_key,
+                    priority=message.priority,
                     metadata=message.metadata,
                 )
             )
@@ -118,11 +123,16 @@ class ChannelAdapter(ABC):
                 status="dry_run",
                 formatted_payload=last_payload,
                 chunks_sent=len(formatted_chunks),
+                idempotency_key=message.idempotency_key,
+                correlation_id=message.correlation_id,
             )
 
         endpoint = self.delivery_endpoint(message)
         if not endpoint:
-            raise DeliveryError(f"Live delivery endpoint is not configured for channel '{self.channel.value}'.")
+            raise DeliveryError(
+                f"Live delivery endpoint is not configured for channel '{self.channel.value}'.",
+                retryable=False,
+            )
 
         req_headers = self.delivery_headers()
         for payload in formatted_chunks:
@@ -135,7 +145,18 @@ class ChannelAdapter(ABC):
             status="sent",
             formatted_payload=last_payload,
             chunks_sent=len(formatted_chunks),
+            idempotency_key=message.idempotency_key,
+            correlation_id=message.correlation_id,
         )
+
+    async def async_send(
+        self,
+        message: OutboundMessage,
+        dry_run: bool = True,
+        timeout_seconds: float = 10.0,
+    ) -> DeliveryResult:
+        """Async wrapper around send() that offloads blocking HTTP transport to a worker thread."""
+        return await asyncio.to_thread(self.send, message, dry_run, timeout_seconds)
 
     def delivery_endpoint(self, message: OutboundMessage) -> str | None:
         """Return target HTTP endpoint for live sends, or None if unconfigured."""
@@ -157,9 +178,18 @@ class ChannelAdapter(ABC):
         try:
             with urllib.request.urlopen(request, timeout=timeout_seconds) as resp:
                 raw = resp.read().decode("utf-8") or "{}"
-                return json.loads(raw)
+                try:
+                    return json.loads(raw)
+                except json.JSONDecodeError:
+                    return {"raw": raw}
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
-            raise DeliveryError(f"HTTP {exc.code} from {url}: {detail}") from exc
+            raise DeliveryError(
+                f"HTTP {exc.code} from {url}: {detail}",
+                status_code=exc.code,
+            ) from exc
         except urllib.error.URLError as exc:
-            raise DeliveryError(f"Network error calling {url}: {exc.reason}") from exc
+            raise DeliveryError(
+                f"Network error calling {url}: {exc.reason}",
+                retryable=True,
+            ) from exc

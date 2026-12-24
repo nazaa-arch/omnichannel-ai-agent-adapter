@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hmac
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from ..exceptions import PayloadParseError
@@ -40,6 +40,8 @@ class TelegramAdapter(ChannelAdapter):
             supports_markdown=True,
             supports_attachments=True,
             supports_url_buttons=True,
+            supports_threads=True,
+            auth_scheme="x-telegram-bot-api-secret-token",
         )
 
     def verify_signature(self, headers: Mapping[str, str] | None, raw_body: bytes) -> bool:
@@ -81,6 +83,7 @@ class TelegramAdapter(ChannelAdapter):
             if isinstance(unix_ts, (int, float))
             else utc_now_iso()
         )
+        thread_id = str(msg["message_thread_id"]) if msg.get("message_thread_id") is not None else None
 
         return InboundMessage(
             message_id=str(msg.get("message_id") or payload.get("update_id") or f"tg_{chat_id}"),
@@ -90,6 +93,8 @@ class TelegramAdapter(ChannelAdapter):
             text=text,
             timestamp=timestamp,
             attachments=attachments,
+            thread_id=thread_id,
+            session_id=f"tg:{chat_id}:{thread_id or 'main'}",
             metadata={
                 "update_id": payload.get("update_id"),
                 "username": sender.get("username"),
@@ -109,6 +114,7 @@ class TelegramAdapter(ChannelAdapter):
         if not user_id or not data:
             raise PayloadParseError("Telegram callback_query requires 'from.id' and 'data'.")
 
+        thread_id = str(msg["message_thread_id"]) if msg.get("message_thread_id") is not None else None
         return InboundMessage(
             message_id=str(callback.get("id") or payload.get("update_id") or f"tg_cb_{chat_id}"),
             channel=ChannelType.TELEGRAM,
@@ -116,6 +122,8 @@ class TelegramAdapter(ChannelAdapter):
             conversation_id=chat_id,
             text=data,
             postback_payload=data,
+            thread_id=thread_id,
+            session_id=f"tg:{chat_id}:{thread_id or 'main'}",
             metadata={
                 "update_id": payload.get("update_id"),
                 "callback_query_id": callback.get("id"),
@@ -136,6 +144,7 @@ class TelegramAdapter(ChannelAdapter):
                         kind="image",
                         file_id=str(best_photo.get("file_id") or ""),
                         mime_type="image/jpeg",
+                        size_bytes=best_photo.get("file_size"),
                     )
                 )
         document = msg.get("document")
@@ -146,6 +155,7 @@ class TelegramAdapter(ChannelAdapter):
                     file_id=str(document.get("file_id") or ""),
                     mime_type=str(document.get("mime_type") or ""),
                     filename=str(document.get("file_name") or ""),
+                    size_bytes=document.get("file_size"),
                 )
             )
         voice = msg.get("voice")
@@ -155,6 +165,18 @@ class TelegramAdapter(ChannelAdapter):
                     kind="audio",
                     file_id=str(voice.get("file_id") or ""),
                     mime_type=str(voice.get("mime_type") or "audio/ogg"),
+                    size_bytes=voice.get("file_size"),
+                )
+            )
+        video = msg.get("video")
+        if isinstance(video, dict):
+            attachments.append(
+                MediaAttachment(
+                    kind="video",
+                    file_id=str(video.get("file_id") or ""),
+                    mime_type=str(video.get("mime_type") or "video/mp4"),
+                    filename=str(video.get("file_name") or ""),
+                    size_bytes=video.get("file_size"),
                 )
             )
         return attachments
@@ -165,6 +187,8 @@ class TelegramAdapter(ChannelAdapter):
             "text": message.text,
             "parse_mode": "Markdown",
         }
+        if message.thread_id and message.thread_id.isdigit():
+            payload["message_thread_id"] = int(message.thread_id)
         if message.reply_to_message_id and message.reply_to_message_id.isdigit():
             payload["reply_parameters"] = {"message_id": int(message.reply_to_message_id)}
 

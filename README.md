@@ -1,124 +1,135 @@
-# Omnichannel AI Agent Channel Adapter (Web / Telegram / RCS)
+# Omnichannel AI Agent Adapter (WhatsApp / Telegram / Slack / Webhook / Web / RCS)
 
-[![CI](https://github.com/nazaa-arch/omnichannel-ai-agent-adapter/actions/workflows/ci.yml/badge.svg)](https://github.com/nazaa-arch/omnichannel-ai-agent-adapter/actions/workflows/ci.yml) ![Update](https://img.shields.io/badge/label-update%20%7C%202026--12--19-2ea44f) ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+[![CI](https://github.com/nazaa-arch/omnichannel-ai-agent-adapter/actions/workflows/ci.yml/badge.svg)](https://github.com/nazaa-arch/omnichannel-ai-agent-adapter/actions/workflows/ci.yml) ![Version](https://img.shields.io/badge/version-1.0.0-0969da) ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 
-A channel-agnostic AI agent adapter unifying **Web**, **Telegram**, and **RCS Business Messaging** behind a single canonical message schema, webhook router, and cross-channel failover layer—eliminating single-platform API lock-in (such as Meta's WhatsApp Business API restrictions on third-party AI agents effective December 14, 2026).
+A production-grade, channel-agnostic omnichannel AI messaging and alert routing adapter unifying **WhatsApp Cloud API**, **Telegram Bot API**, **Slack Events/Webhooks**, **Generic Webhooks**, **WebSocket/HTTP Web Chat**, and **RCS Business Messaging** behind a single canonical event schema, resilient delivery engine, and FastAPI REST/WebSocket API.
 
-## Why This Exists
+## Key Capabilities
 
-Relying on one proprietary messaging platform exposes AI products to abrupt policy or pricing shifts. This starter repository decouples your AI agent's business logic from channel-specific webhook formats, signature schemes, character limits, and interactive UI payloads:
-
-- **Canonical Inbound & Outbound Schema**: Write your AI agent once against `InboundMessage` and `OutboundMessage`.
-- **Built-in Channel Adapters**:
-  - `WebAdapter`: First-party web chat widget / REST JSON with HMAC-SHA256 (`X-Web-Signature` / `X-Hub-Signature-256`).
-  - `TelegramAdapter`: Telegram Bot API `Update` (`message`, `edited_message`, `callback_query`, media attachments), `X-Telegram-Bot-Api-Secret-Token` verification, and `InlineKeyboardMarkup` formatting.
-  - `RCSAdapter`: Google RBM / GSMA RCS (`text`, `suggestionResponse`, `userFile`), HMAC-SHA256 verification (`X-Goog-Signature` / `X-RCS-Signature`), and `contentMessage.suggestions` formatting.
-- **Cross-Channel Identity & Failover**: Link a user's Web, Telegram, and RCS handles to one canonical session (`SessionStore.link_identity`) and deliver notifications across a configurable priority chain (`OmnichannelRouter.failover_send`).
-- **Zero-Dependency Python Core + Next.js TypeScript Starter**:
-  - Python package uses only the Python standard library (zero `pip install` required to run or test).
-  - TypeScript/Next.js App Router dashboard (`src/app/page.tsx`) and webhook endpoint (`src/app/api/webhook/[channel]/route.ts`) mirror the canonical adapter layer for interactive inspection.
+- **Normalized Omnichannel Event & Outbound Envelope**:
+  - Canonical `InboundMessage` and `OutboundMessage` models with media/attachment descriptors (`kind`, `url`, `file_id`, `mime_type`, `filename`, `size_bytes`, `caption`), `thread_id`, `session_id`, `correlation_id`, `idempotency_key`, and `priority`.
+  - Built-in ingress/egress adapters:
+    - `WhatsAppAdapter` — Meta WhatsApp Cloud API (`entry[].changes[].value.messages[]`, interactive reply buttons, media attachments, `X-Hub-Signature-256` HMAC-SHA256 verification).
+    - `TelegramAdapter` — Telegram Bot API (`message`, `edited_message`, `callback_query`, forum `message_thread_id`, media attachments, `X-Telegram-Bot-Api-Secret-Token` verification, `InlineKeyboardMarkup`).
+    - `SlackWebhookAdapter` — Slack Events API & Block Kit / Incoming Webhooks (`v0=` `X-Slack-Signature` + `X-Slack-Request-Timestamp` replay-window verification, `thread_ts`, buttons, images).
+    - `GenericWebhookAdapter` — Signed JSON webhooks (`X-Webhook-Signature` / `X-Hub-Signature-256`).
+    - `WebAdapter` — First-party WebSocket & HTTP web chat widgets (`X-Web-Signature` / `X-Hub-Signature-256`).
+    - `RCSAdapter` — Google RBM / GSMA RCS (`X-Goog-Signature` / `X-RCS-Signature`, `contentMessage.suggestions`).
+- **Delivery Resilience (Idempotency + Exponential Backoff + DLQ)**:
+  - Pluggable `DeliveryLedger` (`InMemoryDeliveryLedger` or persistent WAL-mode `SQLiteDeliveryLedger`) prevents duplicate sends via `idempotency_key`.
+  - `RetryPolicy` automatically retries transient `408`/`429`/`5xx` and network errors with exponential backoff and jitter, while failing fast on permanent `4xx` errors.
+  - Permanently failed envelopes are routed to a queryable **Dead-Letter Queue (DLQ)** with full replay (`replay_dlq` / `POST /v1/dlq/{dlq_id}/replay`) and discard support.
+- **Channel Failover & Fan-Out Routing Policies**:
+  - `RoutingPolicy.DIRECT`: Single-channel resilient delivery.
+  - `RoutingPolicy.FAILOVER`: Ordered priority chain (e.g., `WhatsApp -> Telegram -> Web`) stopping on first success.
+  - `RoutingPolicy.FAN_OUT`: Broadcast critical alerts across multiple channels simultaneously (concurrent via `asyncio.gather` in async mode) with per-channel idempotency and isolated DLQ capture.
+- **FastAPI REST/WebSocket Server, Async Python SDK & CLI**:
+  - `GET /health`, `GET /v1/channels`, `POST /v1/messages/send`, `POST /v1/webhooks/{channel}`, `GET /v1/dlq`, `GET /v1/dlq/{dlq_id}`, `POST /v1/dlq/{dlq_id}/replay`, `DELETE /v1/dlq/{dlq_id}`, `GET /v1/sessions`, and `WS /v1/ws/{conversation_id}`.
 
 ## Architecture
 
 ```text
-  Web Widget ──┐
-  Telegram   ──┼─▶ ChannelAdapter.verify_signature() ─▶ parse_inbound() ─▶ InboundMessage
-  RCS (RBM)  ──┘                                                                │
-                                                                                ▼
-                                                                    AgentHandler (Your AI)
-                                                                                │
-  Web / Telegram / RCS ◀─ ChannelAdapter.send() ◀─ format_outbound() ◀─ OutboundMessage
-        ▲
-        └─ OmnichannelRouter.failover_send() across linked channels
+  WhatsApp Cloud ─┐
+  Telegram Bot   ─┤
+  Slack / Webhook ┼─▶ verify_signature() ─▶ parse_inbound() ─▶ InboundMessage (thread/correlation)
+  WebSocket / Web ┤                                                     │
+  RCS (RBM)      ─┘                                                     ▼
+                                                            AgentHandler / Alert Router
+                                                                        │
+                                             RoutingPolicy: DIRECT | FAILOVER | FAN_OUT
+                                                                        │
+                                             Idempotency Ledger ─▶ Retry (Backoff+Jitter)
+                                                   │                    │
+                                             (dedup hit)        (exhausted / 4xx)
+                                                                        ▼
+                                                                SQLite / Memory DLQ ──▶ Replay
 ```
 
-### Repository Layout
+## Quick Start
 
-- `omnichannel_adapter/` — Zero-dependency Python package
-  - `models.py` — `ChannelType`, `InboundMessage`, `OutboundMessage`, `QuickReply`, `MediaAttachment`, `ChannelCapabilities`, `DeliveryResult`
-  - `adapters/` — `ChannelAdapter` base class (`base.py`), `WebAdapter` (`web.py`), `TelegramAdapter` (`telegram.py`), `RCSAdapter` (`rcs.py`)
-  - `session.py` — Thread-safe `SessionStore` with cross-channel identity linking
-  - `agent.py` — `AgentHandler` protocol and built-in `RuleBasedDemoAgent`
-  - `router.py` — `OmnichannelRouter` (`handle_webhook`, `failover_send`)
-  - `server.py` — Built-in `ThreadingHTTPServer` exposing `/health`, `/sessions`, and `POST /webhooks/<channel>`
-  - `cli.py` / `__main__.py` — CLI entrypoint (`simulate`, `normalize`, `capabilities`, `serve`)
-- `src/` — TypeScript & Next.js App Router starter
-  - `src/lib/types.ts` & `src/lib/adapters.ts` — TypeScript mirror of canonical types & adapters
-  - `src/app/page.tsx` — Interactive Omnichannel Simulator & Failover Console
-  - `src/app/api/webhook/[channel]/route.ts` — Next.js webhook handler
-- `tests/` — Python `unittest` suite
-
-## Quick Start (Python)
-
-Requires Python 3.10+ (no external packages needed).
+Requires Python 3.10+.
 
 ```bash
-# 1. Run the test suite
-python -m unittest discover -s tests -v
+# 1. Install package with dev dependencies
+pip install -e ".[dev]"
 
-# 2. Simulate an inbound message through Telegram, RCS, or Web
-python -m omnichannel_adapter simulate --channel telegram --text "Halo, cek order saya"
-python -m omnichannel_adapter simulate --channel rcs --text "cek order"
+# 2. Run lint & test suite
+ruff check .
+pytest -v
 
-# 3. Normalize a raw channel payload
-python -m omnichannel_adapter normalize --channel web --payload '{"user_id":"u1","text":"Halo"}'
+# 3. Simulate an inbound webhook on any channel
+omnichannel-adapter simulate --channel whatsapp --text "Halo, cek order saya"
+omnichannel-adapter simulate --channel slack --text "Database latency spike"
 
-# 4. Inspect declared channel capabilities
-python -m omnichannel_adapter capabilities
+# 4. Dispatch a fan-out alert with persistent SQLite idempotency ledger
+omnichannel-adapter --db ./omnichannel.db send \
+  --channels whatsapp,telegram,slack \
+  --policy fan_out \
+  --priority critical \
+  --idempotency-key inc-2026-001 \
+  --text "CRITICAL: Primary DB failover triggered"
 
-# 5. Start the local HTTP webhook server
-python -m omnichannel_adapter serve --host 127.0.0.1 --port 8080
+# 5. Inspect or replay Dead-Letter Queue entries
+omnichannel-adapter --db ./omnichannel.db dlq list
+omnichannel-adapter --db ./omnichannel.db dlq replay <dlq_id>
+
+# 6. Start the FastAPI REST & WebSocket server
+omnichannel-adapter --db ./omnichannel.db serve --host 127.0.0.1 --port 8080
 ```
 
-### Embedding in Your Python AI Agent
+## Async Python SDK Example
 
 ```python
-from omnichannel_adapter import OmnichannelRouter, OutboundMessage, QuickReply
-from omnichannel_adapter.models import ChannelType
+import asyncio
+from omnichannel_adapter import (
+    ChannelType,
+    OmnichannelRouter,
+    RetryPolicy,
+    RoutingPolicy,
+    SQLiteDeliveryLedger,
+)
 
-def my_llm_agent(inbound, history):
-    # Plug in OpenAI, Gemini, Anthropic, or local Ollama here
-    return OutboundMessage(
-        conversation_id=inbound.conversation_id,
-        text=f"Echo ({inbound.channel.value}): {inbound.text}",
-        quick_replies=[QuickReply(label="Check Order", payload="CHECK_ORDER")],
+async def main() -> None:
+    ledger = SQLiteDeliveryLedger("./deliveries.db")
+    router = OmnichannelRouter(
+        ledger=ledger,
+        retry_policy=RetryPolicy(max_attempts=3, base_delay_seconds=0.2, jitter_ratio=0.25),
     )
 
-router = OmnichannelRouter(agent=my_llm_agent)
-router.sessions.link_identity("cust_001", ChannelType.RCS, "+6281234567890")
-router.sessions.link_identity("cust_001", ChannelType.TELEGRAM, "5510293")
+    # Concurrent fan-out for a critical incident
+    report = await router.async_send_message(
+        channels=[ChannelType.WHATSAPP, ChannelType.TELEGRAM, ChannelType.SLACK],
+        policy=RoutingPolicy.FAN_OUT,
+        targets={
+            ChannelType.WHATSAPP: "6281234567890",
+            ChannelType.TELEGRAM: "5510293",
+            ChannelType.SLACK: "C01INCIDENTS",
+        },
+        text="CRITICAL: Checkout API 5xx rate > 5%",
+        idempotency_key="incident-2026-042",
+        priority="critical",
+        dry_run=True,
+    )
+    print(report.to_dict())
+    ledger.close()
 
-result = router.handle_webhook(
-    "telegram",
-    headers={},
-    raw_body={
-        "update_id": 100,
-        "message": {"message_id": 1, "from": {"id": 5510293}, "chat": {"id": 5510293}, "text": "Hello!"},
-    },
-    dry_run=True,
-)
-print(result.delivery.formatted_payload)
-
-# Proactive notification with automatic channel failover
-delivery = router.failover_send(
-    "cust_001",
-    "Your package is out for delivery.",
-    preferred_order=[ChannelType.RCS, ChannelType.TELEGRAM, ChannelType.WEB],
-    dry_run=True,
-)
-print(delivery.channel.value)
+asyncio.run(main())
 ```
 
-## Quick Start (Next.js / TypeScript UI)
+## REST & WebSocket API Endpoints
 
-Requires Node.js 20+.
-
-```bash
-npm install
-npm run dev
-```
-
-Open `http://localhost:3000` to interactively test Web, Telegram, and RCS webhook normalization and inspect side-by-side platform outbound payloads, or send `POST` requests to `/api/webhook/web`, `/api/webhook/telegram`, and `/api/webhook/rcs`.
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Service status, registered channels, ledger backend, queued DLQ count |
+| `GET` | `/v1/channels` | Registered channel capabilities and webhook auth schemes |
+| `POST` | `/v1/messages/send` | Send via `direct`, `failover`, or `fan_out` with idempotency & retries |
+| `POST` | `/v1/webhooks/{channel}` | Verify signature, normalize inbound event, invoke agent, deliver reply |
+| `GET` | `/v1/dlq` | List dead-lettered messages (filterable by `channel`, `status`, `limit`) |
+| `GET` | `/v1/dlq/{dlq_id}` | Inspect a single DLQ entry and its original outbound envelope |
+| `POST` | `/v1/dlq/{dlq_id}/replay` | Replay a dead-lettered envelope through its channel adapter |
+| `DELETE` | `/v1/dlq/{dlq_id}` | Discard a DLQ entry |
+| `GET` | `/v1/sessions` | Inspect active cross-channel user sessions |
+| `WS` | `/v1/ws/{conversation_id}` | Real-time WebSocket web chat normalized through `WebAdapter` |
 
 ## License
 

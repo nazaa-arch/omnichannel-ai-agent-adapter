@@ -4,16 +4,41 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnichannel-ai-agent-adapter"
-version = "0.1.0"
-description = "Channel-agnostic AI agent adapter unifying Web, Telegram, and RCS messaging beyond single-platform API lock-in."
+version = "1.0.0"
+description = "Production-grade omnichannel AI messaging & alert routing adapter unifying WhatsApp Cloud API, Telegram, Slack/Webhooks, Web Chat, and RCS with idempotency, retries, failover, fan-out, and DLQ."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Muhammad Naza Firmansyah" }]
-dependencies = []
+dependencies = [
+    "fastapi>=0.115.0",
+    "pydantic>=2.0.0",
+    "uvicorn>=0.30.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx>=0.27.0",
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
 
 [project.scripts]
 omnichannel-adapter = "omnichannel_adapter.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["omnichannel_adapter*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]
